@@ -2,9 +2,8 @@
  * ╔══════════════════════════════════════════════════════════════════════════╗
  * ║ FtlItemGroup.js                                                          ║
  * ╠══════════════════════════════════════════════════════════════════════════╣
- * ║ Holds all occurrences of one Item Code on one Truck # before calculations.║
- * ║ Grouping raw rows first prevents repeated items from producing multiple   ║
- * ║ output rows or losing quantity, pallet count, or combined weight.            ║
+ * ║ Holds all occurrences of one Item Code on one Truck #. Each source row   ║
+ * ║ already has its share of the physical pallet and gross weight.           ║
  * ║                                                                          ║
  * ║ FtlItemGroup — accumulates raw items and computes post-merge metrics.      ║
  * ║ addItem      — preserves source order for reference fields.                ║
@@ -12,7 +11,7 @@
  * ╚══════════════════════════════════════════════════════════════════════════╝
  */
 
-import { toFiniteNumber } from "../utils/text";
+import { roundToDecimalPlaces, toFiniteNumber } from "../utils/text";
 
 export class FtlItemGroup {
   /**
@@ -30,7 +29,7 @@ export class FtlItemGroup {
    * addItem
    * Parameters: item (InputItem from the same truck and Item Code).
    * Appends source rows without calculating totals. Only after all duplicates
-   * have joined do we compute combined quantity, direct weight sum, and value.
+   * have joined do we compute combined quantity, weight, pallets, and value.
    */
   addItem(item) {
     this.items.push(item);
@@ -67,12 +66,12 @@ export class FtlItemGroup {
 
   /**
    * palletCount
-   * Parameters: none. Returns: number of original source rows.
-   * One merged output item represents one pallet per raw item occurrence;
-   * this intentionally ignores the old input 'Pallet' column.
+   * Sum physical L/W/H shares, including partial pallets across different skids.
    */
   get palletCount() {
-    return this.items.length;
+    const shares = this.items.map((item) => toFiniteNumber(item.palletShare));
+    if (shares.some((share) => share === null || share < 0)) return null;
+    return roundToDecimalPlaces(shares.reduce((sum, share) => sum + share, 0), 3);
   }
 
   /**
@@ -90,15 +89,12 @@ export class FtlItemGroup {
 
   /**
    * sumWeight
-   * Parameters: none. Returns: sum of original G.W. (LBS) values or null.
-   * FTL total weight is additive across source rows sharing Truck # and Item
-   * Code; casepack quantity plays NO role in the calculation. Each item
-   * contributes its original grossWeight (not LTL's allocatedWeight).
-   * Missing/invalid weights fail the aggregate rather than becoming zero.
+   * Sum the row allocations so a merged G.W. is counted only once.
+   * A zero-QTY row on a shared pallet contributes zero weight.
    */
   sumWeight() {
-    const weights = this.items.map((item) => toFiniteNumber(item.grossWeight));
-    if (weights.some((weight) => weight === null || weight <= 0)) return null;
+    const weights = this.items.map((item) => toFiniteNumber(item.allocatedWeight));
+    if (weights.some((weight) => weight === null || weight < 0)) return null;
     return weights.reduce((sum, weight) => sum + weight, 0);
   }
 

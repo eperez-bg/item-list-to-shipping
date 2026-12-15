@@ -92,7 +92,8 @@ export const APP_CONFIG = {
         // FTL requires both casepack quantity and casepack price. Quantity
         // is summed within Truck # + Item Code groups; one price multiplies
         // that combined quantity to produce Total Value.
-        // Pallet and China PO are accepted if present but are no longer used.
+        // Raw QTY is required only for shared G.W. or L/W/H ranges.
+        // Single-item pallets still work with the original FTL columns.
         requiredFields: [
           "customerPo",
           "targetStore",
@@ -108,7 +109,7 @@ export const APP_CONFIG = {
           "truckNumber",
         ],
         skidGroupingFields: ["length", "width", "height"],
-        optionalFields: ["container", "pallet", "chinaPo"],
+        optionalFields: ["quantity", "container", "pallet", "chinaPo"],
       },
     },
   },

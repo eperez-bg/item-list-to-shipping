@@ -2,10 +2,9 @@
  * ╔══════════════════════════════════════════════════════════════════════════╗
  * ║ FtlOutputRowFactory.js                                                   ║
  * ╠══════════════════════════════════════════════════════════════════════════╣
- * ║ Converts FTL Truckloads into template rows using the NEW business rules.║
- * ║ Every Truck # is one Order/Commodity block. Repeated Item Codes on that  ║
- * ║ truck are combined FIRST, then quantity, weight, pallets, and freight     ║
- * ║ are calculated. Weight sums G.W.; value is qty × ONE casepack price.   ║
+ * ║ Converts FTL Truckloads into template rows. Repeated Item Codes on a     ║
+ * ║ truck combine their allocated weights, pallet shares and casepack counts.║
+ * ║ Total Value uses the combined casepack quantity and one price.           ║
  * ║                                                                          ║
  * ║ build             — one output row per combined truck/item group.          ║
  * ║ catalogFieldsFor  — lookup description and validate Supplier Part ID.      ║
@@ -40,8 +39,8 @@ export class FtlOutputRowFactory {
   /**
    * build
    * Parameters: InputShipment. Returns: ordered OutputLoadRow[] for FTL.
-   * For every Truck #, combine identical Item Codes before calculating any
-   * metrics. A combined group containing the truck's first raw item is Order;
+   * For every Truck #, combine identical Item Codes after physical allocation.
+   * A combined group containing the truck's first raw item is Order;
    * all other combined groups are Commodity. Each group stays under its truck.
    */
   build(shipment) {
@@ -61,10 +60,8 @@ export class FtlOutputRowFactory {
             context,
           );
 
-        // Step 1: group identical Truck # + Item Code rows (already done).
-        // Step 2: sum casepack quantities AND gross weights independently.
-        // Step 3: combined quantity × FIRST casepack price = Total Value.
-        // Prices are never added and quantity is never used for Total Weight.
+        // Raw QTY was used for weight and pallets at import. Output Quantity
+        // and Total Value still use target order casepack qty and one price.
         const combinedQuantity = group.sumQuantity();
         const quantity = this.aggregateOrError(group, "Quantity", combinedQuantity);
         const totalWeight = this.aggregateOrError(group, "Total Weight", group.sumWeight());
@@ -146,9 +143,8 @@ export class FtlOutputRowFactory {
                 sourceLocation,
               })),
           temperature: "",
-          // ONE pallet per original input row in this combined item group.
-          // Every FTL row receives its own count; Pallet Spaces is always blank.
-          pallets: group.palletCount,
+          // The FTL template uses Pallets only, including on Commodity rows.
+          pallets: this.aggregateOrError(group, "Pallets", group.palletCount),
           palletSpaces: "",
           trailerFeet: "",
           length,

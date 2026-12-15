@@ -85,6 +85,7 @@ export class InputItem {
     this.targetStoreSourceLocation = targetStoreSourceLocation;
     this.itemCode = itemCode;
     this.oldItemCode = oldItemCode;
+    // Raw QTY drives both allocations, independently of casepack quantities.
     this.quantity = quantity;
     this.pickupNumber = pickupNumber;
 
@@ -107,8 +108,9 @@ export class InputItem {
     this.grossWeight = grossWeight;
     this.grossWeightSourceLocation = grossWeightSourceLocation;
 
-    // Merged G.W. is split across only the actual items in that G.W. range.
+    // Weight and pallet shares can have different source row ranges.
     this.allocatedWeight = allocatedWeight;
+    this.palletShare = ERROR_VALUE;
 
     // L/W/H can come from a vertically merged physical-dimension range. The
     // full dimensions are copied to every item in that physical group.

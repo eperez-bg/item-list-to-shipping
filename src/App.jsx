@@ -312,8 +312,9 @@ function App() {
         <p className="modeHint">
           FTL requires <code>Truck #</code>, <code>Item Code</code>, <code>IF</code>,
           <code>target order casepack qty</code>, and <code>casepack price</code>.
-          Repeated Item Codes on one truck
-          are combined. Headers are case-insensitive. The FTL catalog must exist at
+          Include <code>QTY</code> for items that share a weight or pallet.
+          Repeated Item Codes on one truck are combined.
+          Headers are case-insensitive. The FTL catalog must exist at
           <code> public/catalogs/BEELINEGROUPFX_L3.xlsx</code>. A row marked
           <code> additional pallet</code> may omit regular item details.
         </p>
@@ -382,7 +383,7 @@ function App() {
                       <td>{row.targetStore}</td>
                       <td>{row.pickupNumber}</td>
                       <td>{row.quantity}</td>
-                      <td>{row.totalWeight}</td>
+                      <td>{formatPreviewValue(row.totalWeight, 4)}</td>
                       <td>{row.totalValue}</td>
                       <td>{row.pallets}</td>
                     </tr>
@@ -444,7 +445,7 @@ function buildPreviewRows(shipment, shippingMode) {
           quantity: group.sumQuantity() ?? ERROR_VALUE,
           totalWeight: group.sumWeight() ?? ERROR_VALUE,
           totalValue: group.calculateTotalValue(group.sumQuantity()) ?? ERROR_VALUE,
-          pallets: group.palletCount,
+          pallets: group.palletCount ?? ERROR_VALUE,
         };
       }),
     );
@@ -618,8 +619,8 @@ function createSkidIndex(shipment) {
  */
 function previewDescription(shippingMode) {
   return shippingMode === SHIPPING_MODES.FTL
-    ? "FTL items are combined by Truck # and Item Code before quantity, total weight, pallets, and freight are calculated. The first combined item is Order; other items in the truck are Commodity."
-    : "Preview and download are grouped by Store #: each Order row is followed by its Commodity rows. Matching Item Code + CustomerPO rows inside the same Store group are combined before output.";
+    ? "Shared weights and pallets are split by QTY before matching Item Codes are combined within each truck. The first item is the Order and the rest are Commodities."
+    : "Shared weights and pallets are split by QTY before matching Item Code and CustomerPO rows are combined within each store. Each Order is followed by its Commodities.";
 }
 
 /**

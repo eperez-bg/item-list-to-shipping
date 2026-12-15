@@ -33,7 +33,7 @@
  * ║ • allocateItemWeights — Merged gross weight represents one total shared    ║
  * ║ across only the actual items in that weight merge.                         ║
  * ║ • createSkid — Items sharing a physical L/W/H merged range need the same   ║
- * ║ full dimensions and one skid object for LTL pallet sharing.                ║
+ * ║ full dimensions and one skid object for pallet sharing in both modes.      ║
  * ║ • readPositiveNumberOrError — Numeric template fields need a clear         ║
  * ║ distinction between valid positive numbers and import problems.            ║
  * ║ • readRequiredTextValue — Required text fields should be preserved as      ║
@@ -48,6 +48,7 @@ import { InputShipment } from "../models/InputShipment";
 import { InputSkid } from "../models/InputSkid";
 import { UserFacingError } from "../utils/errors";
 import { ERROR_VALUE, ImportIssueReporter } from "../utils/importIssues";
+import { allocateByQuantity } from "../utils/quantityAllocation";
 import {
   getCellDisplayValue,
   isBlank,
@@ -201,20 +202,25 @@ export class InputWorkbookReader {
       const rawItemCode = this.readEffectiveValue(
         worksheet, headerMap.columns.itemCode, rowNumber, merges,
       );
-      const rawQuantity = this.readEffectiveValue(
+      const rawQuantity = this.readOptionalHeaderValue(
         worksheet,
-        this.isFtl() ? headerMap.columns.targetOrderCasepackQty : headerMap.columns.quantity,
+        headerMap.columns.quantity,
         rowNumber,
         merges,
       );
 
-      // FTL has no dependency on the old QTY column. A populated Item Code,
-      // Old Item code, or target-order casepack quantity identifies a data row.
+      // Preserve FTL row detection and output Quantity. A QTY-only subtotal
+      // is not another FTL item, and casepack counts never drive the split.
+      const orderQuantity = this.isFtl()
+        ? this.readEffectiveValue(worksheet, headerMap.columns.targetOrderCasepackQty, rowNumber, merges)
+        : rawQuantity;
       const hasIdentifyingData = this.isFtl()
-        ? !isBlank(rawItemCode) || !isBlank(rawOldItemCode) || !isBlank(rawQuantity)
+        ? !isBlank(rawItemCode) || !isBlank(rawOldItemCode) || !isBlank(orderQuantity)
         : !isBlank(rawOldItemCode) || !isBlank(rawQuantity);
       if (!hasIdentifyingData && !isAdditionalPallet) continue;
-      if (!hasReachedData && isBlank(rawQuantity) && !isAdditionalPallet) continue;
+      // A real first item with missing QTY must not disappear from a merge.
+      if (!hasReachedData && isBlank(orderQuantity) && !isAdditionalPallet &&
+          (isBlank(rawItemCode) || isBlank(rawOldItemCode))) continue;
       hasReachedData = true;
 
       const customerPo = this.readRequiredTextValue({
@@ -251,11 +257,11 @@ export class InputWorkbookReader {
             merges,
             columnIndex: headerMap.columns.quantity,
             rowNumber,
-            field: "Quantity",
+            field: "QTY",
             reporter,
             isAdditionalPallet,
           })
-        : "";
+        : rawQuantity;
 
       const targetOrderCasepackQty = this.isFtl()
         ? this.readRequiredTextValue({
@@ -412,6 +418,18 @@ export class InputWorkbookReader {
         message: "No item rows were found below the required input header row.",
         resolution:
           "Check that item rows contain values in item/detail columns, or are marked Additional Pallet in the container column.",
+      });
+    }
+
+    // The older FTL format can omit QTY when there is nothing to divide.
+    if (!Number.isInteger(headerMap.columns.quantity) &&
+        [...weightGroups.values(), ...groupedItems.values()].some(({ items }) => items.length > 1)) {
+      this.throwCriticalInputError({
+        type: "SHARED_PALLET_QTY_HEADER_MISSING",
+        location: `${sheetName} row ${headerMap.headerRowNumber}`,
+        field: "QTY",
+        message: "Shared weights or pallets require exactly one QTY column in the input sheet.",
+        resolution: "Include raw QTY for each item alongside target order casepack qty.",
       });
     }
 
@@ -702,8 +720,8 @@ export class InputWorkbookReader {
    * Why / How
    *   Merged gross weight represents one total shared across only the actual
    *   items in that weight merge.
-   *   It reads each total once, divides it across group members, stores both
-   *   total and allocation, and logs split details.
+   *   Read the total once, then use raw QTY within this G.W. range. LTL
+   *   exports four decimals for weight. FTL keeps the full precision.
    */
   allocateItemWeights({ worksheet, merges, weightGroups, grossWeightColumnIndex, reporter }) {
     weightGroups.forEach(({ range: weightRange, items }) => {
@@ -723,14 +741,15 @@ export class InputWorkbookReader {
         grossWeightColumnIndex,
         weightRange.startRow,
       );
-      const allocatedWeight = isErrorValue(totalWeight)
-        ? totalWeight
-        : totalWeight / items.length;
+      const weights = isErrorValue(totalWeight)
+        ? items.map(() => totalWeight)
+        : allocateByQuantity(items, totalWeight, this.isLtl() ? 4 : undefined);
+      if (!weights) this.reportInvalidSplit(reporter, items, "Total Weight");
 
-      items.forEach((item) => {
+      items.forEach((item, index) => {
         item.grossWeight = totalWeight;
         item.grossWeightSourceLocation = grossWeightSourceLocation;
-        item.allocatedWeight = allocatedWeight;
+        item.allocatedWeight = weights?.[index] ?? ERROR_VALUE;
       });
 
       if (weightRange.isMerged && items.length > 1) {
@@ -739,10 +758,21 @@ export class InputWorkbookReader {
           sourceRows: `${weightRange.startRow}-${weightRange.endRow}`,
           totalWeight,
           itemCount: items.length,
-          weightPerItem: allocatedWeight,
+          weightsByRow: items.map((item) => item.allocatedWeight),
           itemSourceRows: items.map((item) => item.sourceRow),
         });
       }
+    });
+  }
+
+  /** A missing quantity affects every row that shares this particular total. */
+  reportInvalidSplit(reporter, items, field) {
+    reporter.record({
+      type: "INVALID_ALLOCATION_QTY",
+      location: `Input rows ${items.map((item) => item.sourceRow).join(", ")}`,
+      field,
+      message: `Cannot split ${field}. Each QTY must be a nonnegative number and the group total must be positive.`,
+      resolution: `Correct the input QTY values. The affected ${field} cells will show an error.`,
     });
   }
 
@@ -760,7 +790,7 @@ export class InputWorkbookReader {
    *
    * Why / How
    *   Items sharing a physical L/W/H merged range need the same full
-   *   dimensions and one skid object for LTL pallet sharing.
+   *   dimensions and one skid object for pallet sharing in both modes.
    *   It reads positive shared dimensions, assigns them to every item, and
    *   returns an InputSkid.
    */
@@ -807,7 +837,7 @@ export class InputWorkbookReader {
       });
     });
 
-    return new InputSkid({
+    const skid = new InputSkid({
       sourceStartRow: skidRange.startRow,
       sourceEndRow: skidRange.endRow,
       length,
@@ -815,6 +845,10 @@ export class InputWorkbookReader {
       height,
       items,
     });
+    if (items.some((item) => isErrorValue(item.palletShare))) {
+      this.reportInvalidSplit(reporter, items, this.isLtl() ? "Pallets / Pallet Spaces" : "Pallets");
+    }
+    return skid;
   }
 
   /**
@@ -1064,6 +1098,9 @@ export class InputWorkbookReader {
    */
   readEffectiveValue(worksheet, columnIndex, rowNumber, merges) {
     const cell = this.readEffectiveCell(worksheet, columnIndex, rowNumber, merges);
+    // SheetJS stores Excel errors as numeric codes. A failed QTY or G.W.
+    // formula must never supply a number to the allocation.
+    if (cell?.t === "e") return cell.w || ERROR_VALUE;
     return cell?.v ?? cell?.w ?? "";
   }
 
