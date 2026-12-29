@@ -176,8 +176,10 @@ export class FtlOutputRowFactory {
    * catalogFieldsFor
    * Parameters: FtlItemGroup. Returns: {description, sku}.
    * Looks up the group's original Item Code. Description comes from Item
-   * Description; SKU uses Supplier Part ID only when it equals the source Old
-   * Item Code (case-insensitive). Otherwise SKU is 'Contradicting codes'.
+   * Description; SKU uses the original Supplier Part ID when it matches every
+   * source Old Item Code after ignoring capitalization, periods, and dashes.
+   * Normalization is only for comparison; the exported SKU retains its catalog
+   * formatting. Otherwise SKU is 'Contradicting codes'.
    */
   catalogFieldsFor(group) {
     const representative = group.representativeItem;
@@ -210,8 +212,13 @@ export class FtlOutputRowFactory {
       description = ERROR_VALUE;
     }
 
-    const inputOldCodes = group.items.map((item) => normalizeText(item.oldItemCode));
-    const catalogCode = normalizeText(catalogRecord.supplierPartId);
+    // Formatting differences in punctuation are not actual code conflicts.
+    // Keep normalized values local to this comparison, not the exported SKU.
+    const normalizeSkuCode = (value) =>
+      normalizeText(value).replace(/[.\p{Dash}]/gu, "").trim();
+
+    const inputOldCodes = group.items.map((item) => normalizeSkuCode(item.oldItemCode));
+    const catalogCode = normalizeSkuCode(catalogRecord.supplierPartId);
     const codesMatch = Boolean(catalogCode) &&
       inputOldCodes.every((code) => code === catalogCode);
 
@@ -221,7 +228,7 @@ export class FtlOutputRowFactory {
         location: `Input rows ${group.sourceRows.join(", ")}; ${catalogRecord.catalogLocation}`,
         field: "SKU / Old Item Code",
         message: `Supplier Part ID "${catalogRecord.supplierPartId}" does not match every source Old Item Code (${group.items.map((item) => item.oldItemCode).join(", ")}).`,
-        resolution: `SKU receives "${CONTRADICTING_CODES}". Comparison ignores capitalization.`,
+        resolution: `SKU receives "${CONTRADICTING_CODES}". Comparison ignores capitalization, periods, and dashes.`,
       });
     }
 
